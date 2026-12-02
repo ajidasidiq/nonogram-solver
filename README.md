@@ -22,4 +22,4 @@ Reads `/input/<id>/puzzle.txt` for each instance and writes `/output/<id>/soluti
 
 ## Results
 
-Practice set (kit's `practice/`): **500,000 / 1,000,000** — 5 of 10 instances solved, in ~28 s on this machine. The house baseline (line-guess 1.0.0) scores 200,000 on the same set.
+Practice set (kit's `practice/`): **500,000 / 1,000,000** — 5 of 10 instances solved, in ~11 s on this machine. The house baseline (line-guess 1.0.0) scores 200,000 on the same set.

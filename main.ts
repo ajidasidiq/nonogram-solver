@@ -24,8 +24,8 @@ const EMPTY = 2;
 // Work budget, counted in search nodes (one node = one propagation run).
 // Shared by the whole set so the total work stays bounded and identical
 // on every execution, whatever the machine's speed.
-const NODES_PER_PUZZLE = 2000;
-const NODES_TOTAL = 16000;
+const NODES_PER_PUZZLE = 800;
+const NODES_TOTAL = 7000;
 
 /** Deterministic PRNG (mulberry32) over a 32-bit seed. */
 function mulberry32(seed: number): () => number {
