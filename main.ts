@@ -27,18 +27,6 @@ const EMPTY = 2;
 const NODES_PER_PUZZLE = 800;
 const NODES_TOTAL = 7000;
 
-/** Deterministic PRNG (mulberry32) over a 32-bit seed. */
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 interface Puzzle {
   width: number;
   height: number;
@@ -184,15 +172,8 @@ class Solver {
   private readonly lineOut = new Int8Array(128);
   private readonly fwd: Uint8Array;
   private readonly bwd: Uint8Array;
-  private readonly cnt: Float64Array;
-  private readonly cntB: Float64Array;
   private readonly initialBudget: number;
-  private readonly seedBase: number;
   private nodesLeft: number;
-  /** Diagnostics: line-solve calls and branch picks since construction. */
-  lineSolves = 0;
-  picks = 0;
-
   constructor(puzzle: Puzzle, nodeBudget: number) {
     this.width = puzzle.width;
     this.height = puzzle.height;
@@ -200,28 +181,11 @@ class Solver {
     this.cols = puzzle.cols;
     this.initialBudget = nodeBudget;
     this.nodesLeft = nodeBudget;
-    // A deterministic seed from the clues alone (FNV-1a over the numbers).
-    let h = 2166136261;
-    const mix = (v: number): void => {
-      h ^= v & 0xff;
-      h = Math.imul(h, 16777619);
-      h ^= (v >> 8) & 0xff;
-      h = Math.imul(h, 16777619);
-    };
-    mix(puzzle.width);
-    mix(puzzle.height);
-    for (const clue of [...puzzle.rows, ...puzzle.cols]) {
-      mix(clue.length);
-      for (const b of clue) mix(b);
-    }
-    this.seedBase = h >>> 0;
     const maxN = Math.max(puzzle.width, puzzle.height);
     const maxM = Math.max(0, ...puzzle.rows.map((c) => c.length), ...puzzle.cols.map((c) => c.length));
     const cells = (maxN + 1) * (maxM + 1);
     this.fwd = new Uint8Array(cells);
     this.bwd = new Uint8Array(cells);
-    this.cnt = new Float64Array(cells);
-    this.cntB = new Float64Array(cells);
   }
 
   /** Nodes this solver has spent. */
@@ -267,7 +231,6 @@ class Solver {
         for (let y = 0; y < height; y++) known[y] = grid[y * width + x]!;
       }
       const clue = isRow ? this.rows[line]! : this.cols[line - height]!;
-      this.lineSolves++;
       if (!lineSolve(known, clue, out, this.fwd, this.bwd)) return false;
       for (let i = 0; i < len; i++) {
         if (out[i] !== known[i] && out[i] !== UNKNOWN) {
@@ -290,153 +253,10 @@ class Solver {
     return n;
   }
 
-  /** Extract one line's current cells into a scratch array. */
-  private readLine(grid: Int8Array, line: number, buf: Int8Array): void {
-    const { width, height } = this;
-    if (line < height) {
-      const y = line;
-      for (let x = 0; x < width; x++) buf[x] = grid[y * width + x]!;
-    } else {
-      const x = line - height;
-      for (let y = 0; y < height; y++) buf[y] = grid[y * width + x]!;
-    }
-  }
-
-  /**
-   * Sample one placement of `clue` consistent with `known`, uniformly at
-   * random over the placements (counts capped at 1e12, so uniformity is
-   * approximate where counts are astronomical). Returns the full line, or
-   * null when no placement fits. `rand` supplies the draws; with a fixed
-   * seed the samples are a fixed sequence.
-   */
-  private samplePlacement(known: Int8Array, clue: number[], rand: () => number): Int8Array | null {
-    const n = known.length;
-    const m = clue.length;
-    const w = m + 1;
-    const CAP = 1e12;
-    const cntF = this.cnt;
-    const cntB = this.cntB;
-    cntF.fill(0, 0, (n + 1) * w);
-    cntB.fill(0, 0, (n + 1) * w);
-    cntF[0] = 1;
-    for (let i = 1; i <= n; i++) {
-      cntF[i * w] = cntF[(i - 1) * w] !== 0 && known[i - 1] !== FILLED ? 1 : 0;
-    }
-    for (let i = 1; i <= n; i++) {
-      for (let j = 1; j <= m; j++) {
-        let total = 0;
-        if (cntF[(i - 1) * w + j] !== 0 && known[i - 1] !== FILLED) total += cntF[(i - 1) * w + j];
-        const b = clue[j - 1]!;
-        if (i >= b) {
-          let clear = 1;
-          for (let p = i - b; p < i; p++) {
-            if (known[p] === EMPTY) { clear = 0; break; }
-          }
-          if (clear === 1) {
-            const prev = i - b - 1;
-            if (prev < 0) {
-              if (j === 1) total += 1;
-            } else if (cntF[prev * w + (j - 1)] !== 0 && known[prev] !== FILLED) {
-              total += cntF[prev * w + (j - 1)];
-            }
-          }
-        }
-        cntF[i * w + j] = total > CAP ? CAP : total;
-      }
-    }
-    if (cntF[n * w + m] === 0) return null;
-    cntB[n * w + m] = 1;
-    for (let i = n - 1; i >= 0; i--) {
-      cntB[i * w + m] = cntB[(i + 1) * w + m] !== 0 && known[i] !== FILLED ? 1 : 0;
-    }
-    for (let i = n - 1; i >= 0; i--) {
-      for (let j = m - 1; j >= 0; j--) {
-        let total = 0;
-        if (cntB[(i + 1) * w + j] !== 0 && known[i] !== FILLED) total += cntB[(i + 1) * w + j];
-        const b = clue[j]!;
-        if (i + b <= n) {
-          let clear = 1;
-          for (let p = i; p < i + b; p++) {
-            if (known[p] === EMPTY) { clear = 0; break; }
-          }
-          if (clear === 1) {
-            const nxt = i + b;
-            if (nxt === n) {
-              if (j + 1 === m) total += 1;
-            } else if (cntB[(nxt + 1) * w + (j + 1)] !== 0 && known[nxt] !== FILLED) {
-              total += cntB[(nxt + 1) * w + (j + 1)];
-            }
-          }
-        }
-        cntB[i * w + j] = total > CAP ? CAP : total;
-      }
-    }
-    const out = new Int8Array(n).fill(EMPTY);
-    let pos = 0;
-    for (let j = 0; j < m; j++) {
-      const b = clue[j]!;
-      // Candidate starts: s >= pos, gap cells [pos..s) not FILLED-known,
-      // block cells [s..s+b) not EMPTY-known, completions > 0.
-      let total = 0;
-      let s = pos;
-      while (s + b <= n) {
-        let gapOk = 1;
-        for (let p = pos; p < s; p++) {
-          if (known[p] === FILLED) { gapOk = 0; break; }
-        }
-        if (gapOk === 0) break;
-        let blockOk = 1;
-        for (let p = s; p < s + b; p++) {
-          if (known[p] === EMPTY) { blockOk = 0; break; }
-        }
-        if (blockOk === 1) {
-          const e = s + b;
-          const comp =
-            e === n ? (j + 1 === m ? 1 : 0) : known[e] !== FILLED ? cntB[(e + 1) * w + (j + 1)] : 0;
-          total += comp;
-        }
-        s++;
-      }
-      if (total === 0) return null;
-      let r = rand() * total;
-      s = pos;
-      let chosen = -1;
-      while (s + b <= n) {
-        let gapOk = 1;
-        for (let p = pos; p < s; p++) {
-          if (known[p] === FILLED) { gapOk = 0; break; }
-        }
-        if (gapOk === 0) break;
-        let blockOk = 1;
-        for (let p = s; p < s + b; p++) {
-          if (known[p] === EMPTY) { blockOk = 0; break; }
-        }
-        if (blockOk === 1) {
-          const e = s + b;
-          const comp =
-            e === n ? (j + 1 === m ? 1 : 0) : known[e] !== FILLED ? cntB[(e + 1) * w + (j + 1)] : 0;
-          r -= comp;
-          if (r < 0) { chosen = s; break; }
-        }
-        s++;
-      }
-      if (chosen < 0) return null;
-      for (let p = chosen; p < chosen + b; p++) out[p] = FILLED;
-      pos = chosen + b + 1;
-    }
-    // Verify against the known cells (the counting guarantees it, but a
-    // failed sample must never corrupt the search).
-    for (let p = 0; p < n; p++) {
-      if (known[p] !== UNKNOWN && known[p] !== out[p]) return null;
-    }
-    return out;
-  }
-
   /** Pick the branching cell: the unknown cell on the line (row or column)
    * with the fewest unknown cells, breaking ties toward the crossing line
    * with the fewest unknowns, then the lowest index. */
   private pickCell(grid: Int8Array): number {
-    this.picks++;
     const { width, height } = this;
     const rowUnk = new Int32Array(height);
     const colUnk = new Int32Array(width);
